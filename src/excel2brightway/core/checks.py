@@ -224,6 +224,7 @@ def run_checks(paths, backend=None, options: CheckOptions = None) -> CheckReport
             resolver = Resolver(all_models, backend=None, config=options.resolve_config)
         for text in resolver.warnings:
             report.issues.append(Issue(test=TEST_FLUSS, severity=WARNUNG, kind="konfiguration", message=text))
+        unit_covered = set()
         for model in selected_models:
             kept = previous.get(model.path)
             searches = {}
@@ -250,6 +251,15 @@ def run_checks(paths, backend=None, options: CheckOptions = None) -> CheckReport
                         issue = resolution_issue(resolution)
                         issue.activity = activity.name
                         report.issues.append(issue)
+                        if "einheit_fehlt" in resolution.defects:
+                            unit_covered.add((model.path, exchange.sheet, exchange.row))
+        # 'unit' leer: die Fluss-Meldung nennt die Einheit des Datensatzes und traegt sie beim
+        # Uebernehmen ein - die gleichlautende Format-Meldung waere doppelt.
+        report.issues = [
+            i for i in report.issues
+            if not (i.test == TEST_FORMAT and i.kind == "einheit_fehlt" and i.file is not None
+                    and (Path(i.file), i.sheet, i.row) in unit_covered)
+        ]
 
     # Verweis -----------------------------------------------------------------
     if TEST_VERWEIS in options.tests:

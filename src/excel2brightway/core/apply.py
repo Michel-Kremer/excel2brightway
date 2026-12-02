@@ -10,11 +10,12 @@ exchange-Zeilen der Eingabe-Excel.
     'ex2bw_sicherung/' gelegt (nicht in den Eingabeordner selbst, sonst wuerde
     sie beim naechsten Lauf als Eingabe gelesen).
   * Geschrieben werden name, reference product (technosphere), categories
-    (biosphere), location und database. Fehlt eine dieser Spalten in der
-    Exchanges-Tabelle, wird sie hinten angefuegt (sofern ein cutoff das
-    zulaesst). Die Einheit wird NIE geaendert: passt sie nicht zum
-    Kandidaten, wird die Zeile nicht uebernommen (Menge muss von Hand
-    umgerechnet werden).
+    (biosphere), location und database, jeweils exakt wie im Datensatz. Fehlt
+    eine dieser Spalten in der Exchanges-Tabelle, wird sie hinten angefuegt
+    (sofern ein cutoff das zulaesst). Die Einheit wird nur ergaenzt (leer)
+    oder in die exakte Schreibweise gebracht ('kg' -> 'kilogram'), nie
+    umgerechnet: passt sie nicht zum Kandidaten, wird die Zeile nicht
+    uebernommen (Menge muss von Hand umgerechnet werden).
   * Aktion 'Proxy' traegt zusaetzlich einen Vermerk in die Spalte 'comment' ein.
   * Jede Aenderung landet im Blatt '_ex2bw_Aenderungen' (alt -> neu).
   * Danach werden Pruefblatt und Markierungen entfernt; das naechste Pruefen
@@ -96,15 +97,17 @@ def _changelog_sheet(wb):
     return ws
 
 
-def _target_values(record, activity_columns, exchange_type):
+def _target_values(record, exchange_type, unit=None):
     values = {"name": record.name, "location": record.location, "database": record.database}
     if exchange_type == "biosphere":
         values.pop("location")
         values["categories"] = "::".join(record.categories) if record.categories else None
     else:
-        product = record.product or record.name
-        if "reference product" in activity_columns or product != record.name:
-            values["reference product"] = product
+        values["reference product"] = record.product or record.name
+    # Einheit nur ergaenzen oder in die exakte Schreibweise bringen ('kg' -> 'kilogram'),
+    # nie umrechnen (abweichende Einheiten werden vorher uebersprungen).
+    if record.unit and (not unit or normalize_unit(unit) == normalize_unit(record.unit)):
+        values["unit"] = record.unit
     return values
 
 
@@ -161,7 +164,7 @@ def apply_review(path, force=False) -> ApplyResult:
             log = _changelog_sheet(wb)
 
         changes = []
-        for column_name, new_value in _target_values(record, activity.exchange_columns, exchange.type).items():
+        for column_name, new_value in _target_values(record, exchange.type, unit).items():
             old_value = clean(exchange.values.get(column_name))
             if (old_value or None) == (new_value or None):
                 continue

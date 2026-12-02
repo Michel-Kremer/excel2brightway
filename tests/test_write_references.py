@@ -2,22 +2,23 @@
 
 import pytest
 
-from conftest import BLANK, EI, InboundReference, Record, activity_rows, make_backend, write_workbook
+from conftest import BIO, BLANK, EI, InboundReference, Record, activity_rows, elec_de, make_backend, write_workbook
 from excel2brightway.core import write as write_module
 from excel2brightway.core.checks import CheckOptions, run_checks
 from excel2brightway.core.write import WriteBlockedError, assert_allowed, build_activities, execute_write, plan_write
+
+NICKEL = ["market for nickel, class 1", 0.5, "kilogram", EI, "GLO", "technosphere", "nickel, class 1"]
 
 
 def _soec_files(tmp_path):
     op = activity_rows(
         "SOEC operation", "op",
-        [["stack production, SOEC", 0.001, "unit", "SOEC", None, "technosphere"],
-         ["electricity, medium voltage", 2, "kWh", EI, "DE", "technosphere"],
-         ["Carbon dioxide, fossil", 0.1, "kg", "biosphere3", None, "biosphere", None, "air"]],
+        [["stack production, SOEC", 0.001, "unit", "SOEC", "DE", "technosphere"],
+         elec_de(2),
+         ["Carbon dioxide, fossil", 0.1, "kilogram", BIO, None, "biosphere", None, "air"]],
         unit="kWh", database_row="SOEC",
     )
-    stack = activity_rows("stack production, SOEC", "stack", [["nickel, class 1", 0.5, "kg", EI, None, "technosphere"]],
-                          unit="unit", database_row="SOEC")
+    stack = activity_rows("stack production, SOEC", "stack", [NICKEL], unit="unit", database_row="SOEC")
     a = write_workbook(tmp_path / "betrieb.xlsx", {"Data": op}, cutoff=True)
     b = write_workbook(tmp_path / "stack.xlsx", {"Data": stack}, cutoff=True)
     return a, b
@@ -174,8 +175,7 @@ def test_kreisverweis_wird_vor_dem_schreiben_abgefangen():
 def test_bypassed_format_errors_skip_rows_when_writing(tmp_path):
     rows = activity_rows(
         "A", "a",
-        [["nickel, class 1", 0.5, "kg", EI, None, "technosphere"],
-         ["nickel, class 1", None, "kg", EI, None, "technosphere"]],
+        [NICKEL, NICKEL[:1] + [None] + NICKEL[2:]],
         database_row="DBX",
     )
     path = write_workbook(tmp_path / "a.xlsx", {"Data": rows + [BLANK]}, cutoff=True)

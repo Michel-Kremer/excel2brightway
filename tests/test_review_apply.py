@@ -168,3 +168,51 @@ def test_tests_can_run_separately(tmp_path):
     assert {i.test for i in only_flow.issues} == {"fluss"}
     both = run_checks([path], backend=make_backend(), options=CheckOptions(tests=("format", "fluss")))
     assert {i.test for i in both.issues} == {"format", "fluss"}
+
+
+def test_inexact_row_gets_exact_values_on_apply(tmp_path):
+    # Datensatz eindeutig gefunden, aber Kurzschreibweise -> ein Vorschlag, Uebernehmen schreibt alles exakt
+    path = _file(tmp_path, [["electricity, medium voltage", 2, "kWh", "ecoinvent 3.10", "DE", "technosphere"]])
+    report = run_checks([path], backend=make_backend())
+    (issue,) = [i for i in report.issues if i.test == "fluss"]
+    assert issue.kind == "datenbank_ungenau" and len(issue.candidates) == 1
+    _choose(path, 0)
+    apply_review(path)
+    exchange = read_workbook(path).activities[0].exchanges[1]
+    assert [exchange.get(k) for k in ("name", "reference product", "unit", "database", "location")] == [
+        "market for electricity, medium voltage", "electricity, medium voltage", "kilowatt hour", EI, "DE"]
+    assert run_checks([path], backend=make_backend()).ok
+
+
+def test_missing_unit_is_one_flow_issue_with_the_unit_of_the_dataset(tmp_path):
+    path = _file(tmp_path, [["market for electricity, medium voltage", 2, None, EI, "DE", "technosphere",
+                             "electricity, medium voltage"]])
+    row = read_workbook(path).activities[0].exchanges[1].row
+    report = run_checks([path], backend=make_backend())
+    kinds = [(i.test, i.kind) for i in report.issues if i.row == row]
+    assert kinds == [("fluss", "einheit_fehlt")]  # Format-Meldung 'einheit_fehlt' waere doppelt
+    assert "'kilowatt hour'" in report.issues[-1].message
+    _choose(path, 0)
+    apply_review(path)
+    assert read_workbook(path).activities[0].exchanges[1].get("unit") == "kilowatt hour"
+
+def test_defects_are_marked_in_their_own_cells(tmp_path):
+    # Spalten: name, amount, unit, database, location, type, reference product
+    path = _file(tmp_path, [["market for nickel, class 1", 2, "kg", EI, None, "technosphere", "nickel, class 1"],
+                            ["market for tap water", 1, "kilogram", EI, None, "technosphere", "tap water"]])
+    run_checks([path], backend=make_backend())
+    data = openpyxl.load_workbook(path)["Data"]
+    marked = {(c.row, c.column) for row in data.iter_rows() for c in row if c.comment is not None}
+    first = read_workbook(path).activities[0].exchanges[1].row
+    assert marked == {(first, 3), (first, 5), (first + 1, 5)}  # unit + location, location - nicht name
+    ws = openpyxl.load_workbook(path)[REVIEW_SHEET]
+    # Link springt auf die erste betroffene Zelle (location vor unit)
+    assert ws.cell(row=FIRST_ROW, column=COL["Stelle"]).hyperlink.location == f"'Data'!E{first}"
+
+
+def test_wrong_name_and_inexact_database_mark_both_cells(tmp_path):
+    path = _file(tmp_path, [["market for water", 1, "kilogram", "ecoinvent 3.10", "CH", "technosphere", "tap water"]])
+    run_checks([path], backend=make_backend())
+    data = openpyxl.load_workbook(path)["Data"]
+    marked = {c.column for row in data.iter_rows() for c in row if c.comment is not None}
+    assert marked == {1, 4}  # name + database

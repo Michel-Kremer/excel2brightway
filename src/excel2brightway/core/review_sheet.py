@@ -140,13 +140,15 @@ def _mark(wb, issue):
     if not issue.sheet or not issue.row or issue.sheet not in wb.sheetnames:
         return
     ws = wb[issue.sheet]
-    cell = ws.cell(row=issue.row, column=issue.column or 1)
-    text = f"[{TEST_LABELS.get(issue.test, issue.test)}] {issue.message}"
-    if cell.comment is not None and cell.comment.author == COMMENT_AUTHOR:
-        text = cell.comment.text + "\n" + text
-    cell.comment = Comment(text, COMMENT_AUTHOR, width=360, height=140)
-    if issue.severity == FEHLER:
-        cell.fill = PatternFill("solid", fgColor=MARK_COLOR)
+    message = f"[{TEST_LABELS.get(issue.test, issue.test)}] {issue.message}"
+    for column in (issue.column or 1, *issue.extra_columns):
+        cell = ws.cell(row=issue.row, column=column)
+        text = message
+        if cell.comment is not None and cell.comment.author == COMMENT_AUTHOR:
+            text = cell.comment.text + "\n" + text
+        cell.comment = Comment(text, COMMENT_AUTHOR, width=360, height=140)
+        if issue.severity == FEHLER:
+            cell.fill = PatternFill("solid", fgColor=MARK_COLOR)
 
 
 # ----------------------------------------------------------------- Lesen
@@ -285,7 +287,8 @@ def write_review(path, issues, previous: Optional[ReviewState] = None):
         if issue.sheet and issue.row and issue.sheet in wb.sheetnames:
             link_cell = ws.cell(row=r, column=COL["Stelle"])
             link_cell.hyperlink = Hyperlink(
-                ref=link_cell.coordinate, location=f"'{issue.sheet}'!A{issue.row}",
+                ref=link_cell.coordinate,
+                location=f"'{issue.sheet}'!{openpyxl.utils.get_column_letter(issue.column or 1)}{issue.row}",
                 display=str(link_cell.value),
             )
             link_cell.font = Font(color="FF0563C1", underline="single")

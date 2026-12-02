@@ -16,6 +16,8 @@ Zeilen werden beim Schreiben ausgelassen und gemeldet. Strukturfehler
 Name oder unit, doppelte codes, mehrere production-Zeilen) blockieren immer.
 """
 
+import math
+
 from .model import FEHLER, HINWEIS, TEST_FORMAT, WARNUNG, Issue
 from .text import normalize, to_number
 
@@ -30,7 +32,9 @@ FORMAT_SCHEMA = {
     # Metadaten einer Aktivitaet (Zeilen unter 'Activity'); 'name' steht in der Activity-Zeile.
     "activity": {
         "required": ["unit"],
-        "optional": ["code", "location", "production amount", "reference product", "comment", "categories", "type"],
+        # sollen immer ausgefuellt sein (Vorlage: die ersten acht Zeilen jeder Aktivitaet) -> HINWEIS
+        "recommended": ["code", "reference product", "production amount", "location", "type", "comment"],
+        "optional": ["categories"],
     },
     # Spalten der Exchanges-Tabelle.
     "exchange_columns": {
@@ -78,6 +82,85 @@ def _check_parameters(model, params, label, activity_name=None):
     return issues
 
 
+# stats_arrays: 0 undefiniert, 1 keine Unsicherheit, 2 lognormal, 3 normal, 4 gleichverteilt, 5 dreieck
+_LOC_IS_AMOUNT = {0, 1, 3, 5}
+_LOGNORMAL = 2
+_WITH_BOUNDS = {4, 5}
+
+
+def _close(a, b):
+    return math.isclose(a, b, rel_tol=1e-6, abs_tol=1e-12)
+
+
+def _check_uncertainty(exchange):
+    """
+    'loc' muss zu 'amount' passen: Brightway rechnet statisch mit 'amount', die
+    Monte-Carlo-Ziehung aber mit 'loc' (bei 'uncertainty type' 0/1 ist loc der
+    Wert selbst). Abweichungen fuehren so zu still verschiedenen Ergebnissen.
+    Zeilen mit 'formula' werden nicht geprueft (amount kommt dann aus der Formel).
+    """
+    if exchange.get("formula"):
+        return []
+    amount = to_number(exchange.values.get("amount"))
+    if amount is None:
+        return []  # meldet 'menge_ungueltig'
+    raw_type = to_number(exchange.values.get("uncertainty type"))
+    utype = int(raw_type) if raw_type is not None else 0
+    loc = to_number(exchange.values.get("loc"))
+    column = exchange.columns.get("loc")
+    issues = []
+
+    expected, rule = None, None
+    if utype in _LOC_IS_AMOUNT:
+        expected, rule = amount, "loc = amount"
+    elif utype == _LOGNORMAL and amount != 0:
+        expected, rule = math.log(abs(amount)), "loc = ln(|amount|)"
+    if loc is not None and expected is not None and not _close(loc, expected):
+        issues.append(_issue(
+            FEHLER, "loc_abweichend",
+            f"'loc' ({loc:g}) passt nicht zu 'amount' ({amount:g}): bei uncertainty type {utype} gilt {rule} "
+            f"= {expected:g}.",
+            sheet=exchange.sheet, row=exchange.row, column=column, exchange=exchange,
+        ))
+
+    if utype in _WITH_BOUNDS:
+        low = to_number(exchange.values.get("minimum"))
+        high = to_number(exchange.values.get("maximum"))
+        if (low is not None and amount < low and not _close(amount, low)) or \
+                (high is not None and amount > high and not _close(amount, high)):
+            issues.append(_issue(
+                FEHLER, "amount_ausserhalb",
+                f"'amount' ({amount:g}) liegt nicht zwischen minimum ({low}) und maximum ({high}).",
+                sheet=exchange.sheet, row=exchange.row, column=exchange.columns.get("amount"), exchange=exchange,
+            ))
+    return issues
+
+
+def _same(a, b):
+    return normalize(a) == normalize(b)
+
+
+def _self_reference(model, activity):
+    """
+    Erste technosphere-Zeile, die auf die Aktivitaet selbst zeigt (name gleich,
+    reference product/database/location leer oder gleich), sonst None.
+    """
+    for exchange in activity.exchanges:
+        if exchange.type != "technosphere" or not _same(exchange.get("name"), activity.name):
+            continue
+        product = exchange.get("reference product")
+        if product and not _same(product, activity.reference_product):
+            continue
+        database = exchange.get("database")
+        if database and model.database and not _same(database, model.database):
+            continue
+        location = exchange.get("location")
+        if location and activity.location and not _same(location, activity.location):
+            continue
+        return exchange
+    return None
+
+
 def check_exchange_row(exchange, schema=FORMAT_SCHEMA):
     """Prueft eine einzelne exchange-Zeile. Gibt eine Liste von Issues zurueck."""
     issues = []
@@ -106,9 +189,14 @@ def check_exchange_row(exchange, schema=FORMAT_SCHEMA):
     if to_number(exchange.values.get("amount")) is None and not exchange.get("formula"):
         raw = exchange.values.get("amount")
         detail = "ist leer" if raw is None else f"ist keine Zahl ({raw!r})"
+        loc = to_number(exchange.values.get("loc"))
+        utype = to_number(exchange.values.get("uncertainty type"))
+        hint = ""
+        if loc is not None and (utype is None or int(utype) in _LOC_IS_AMOUNT):
+            hint = f" 'loc' ist {loc:g} - gehoert derselbe Wert in 'amount'?"
         issues.append(_issue(
             FEHLER, "menge_ungueltig",
-            f"'amount' {detail} und es gibt keine 'formula'.",
+            f"'amount' {detail} und es gibt keine 'formula'.{hint}",
             sheet=exchange.sheet, row=exchange.row, column=exchange.columns.get("amount"), exchange=exchange,
         ))
 
@@ -117,6 +205,8 @@ def check_exchange_row(exchange, schema=FORMAT_SCHEMA):
             FEHLER, "einheit_fehlt", "exchange-Zeile ohne 'unit'.",
             sheet=exchange.sheet, row=exchange.row, column=exchange.columns.get("unit"), exchange=exchange,
         ))
+
+    issues.extend(_check_uncertainty(exchange))
 
     for issue in issues:
         issue.activity = activity_label
@@ -165,6 +255,17 @@ def check_format(models, schema=FORMAT_SCHEMA, scope=None) -> list:
                         FEHLER, "pflichtfeld_fehlt",
                         f"Aktivitaet '{label}' hat kein '{field_name}'.",
                         model=model, sheet=activity.sheet, row=activity.row, activity=label,
+                    ))
+
+            for field_name in schema["activity"].get("recommended", []):
+                if activity.fields.get(field_name) in (None, ""):
+                    row = activity.field_rows.get(field_name)
+                    where = "" if row else " (Zeile fehlt)"
+                    issues.append(_issue(
+                        HINWEIS, "metadaten_fehlt",
+                        f"Aktivitaet '{label}': '{field_name}' ist leer{where}.",
+                        model=model, sheet=activity.sheet, row=row or activity.row,
+                        column=2 if row else None, activity=label,
                     ))
 
             production_amount = activity.fields.get("production amount")
@@ -226,6 +327,16 @@ def check_format(models, schema=FORMAT_SCHEMA, scope=None) -> list:
                     FEHLER, "produktion_mehrfach",
                     f"Aktivitaet '{label}' hat {len(production)} production-Zeilen; unterstuetzt wird genau eine.",
                     model=model, sheet=activity.sheet, row=production[1].row, activity=label,
+                ))
+            elif not production and (self_row := _self_reference(model, activity)) is not None:
+                # Referenzfluss mit falschem type: die Aktivitaet wuerde ihr eigenes Produkt
+                # verbrauchen statt es herzustellen.
+                issues.append(_issue(
+                    FEHLER, "produktion_als_technosphere",
+                    f"Aktivitaet '{label}' hat keine production-Zeile, aber eine {self_row.type}-Zeile auf "
+                    f"sich selbst - Referenzfluss mit type '{self_row.values.get('type')}' statt 'production'?",
+                    sheet=self_row.sheet, row=self_row.row, column=self_row.columns.get("type"),
+                    activity=label, exchange=self_row,
                 ))
             elif not production:
                 issues.append(_issue(

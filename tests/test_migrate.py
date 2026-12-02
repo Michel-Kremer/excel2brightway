@@ -3,7 +3,7 @@
 import openpyxl
 import pytest
 
-from conftest import BIO, BIOSPHERE, EI, ECOINVENT, Record, activity_rows, write_workbook
+from conftest import BIO, BIOSPHERE, EI, ECOINVENT, Record, activity_rows, elec_de, write_workbook
 from excel2brightway.core.backend import MemoryBackend
 from excel2brightway.core.migrate import MIGRATION_SHEET, MigrationBlockedError, migrate_files
 from excel2brightway.core.review_sheet import read_review
@@ -29,10 +29,11 @@ def _target_backend():
 def _source_file(tmp_path):
     rows = activity_rows(
         "SOEC operation", "op",
-        [["electricity, medium voltage", 2, "kWh", EI, "DE", "technosphere"],
-         ["nickel, class 1", 0.1, "kg", EI, None, "technosphere"],
-         ["heat, district or industrial, natural gas", 1, "MJ", EI, "RER", "technosphere"],
-         ["Carbon dioxide, fossil", 0.1, "kg", BIO, None, "biosphere", None, "air"]],
+        [elec_de(2),
+         ["market for nickel, class 1", 0.1, "kilogram", EI, "GLO", "technosphere", "nickel, class 1"],
+         ["market for heat, district or industrial, natural gas", 1, "megajoule", EI, "RER", "technosphere",
+          "heat, district or industrial, natural gas"],
+         ["Carbon dioxide, fossil", 0.1, "kilogram", BIO, None, "biosphere", None, "air"]],
         unit="kWh", database_row="SOEC",
     )
     return write_workbook(tmp_path / "soec.xlsx", {"Data": rows})

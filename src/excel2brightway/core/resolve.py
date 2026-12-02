@@ -10,24 +10,36 @@ Wo gesucht wird (Spalte 'database' der exchange-Zeile hat Vorrang):
     ist -> nur diese Dateien. Eine gleichnamige Datenbank im Projekt wird
     beim Schreiben durch die Dateien ersetzt; Aktivitaeten, die nur noch dort
     stehen, werden geloescht und sind daher keine Treffer.
-  * 'database' nennt eine andere Datenbank -> nur dort. Das Label wird
-    normalisiert verglichen ('ecoinvent 3.12' ~ 'ecoinvent-3.12-cutoff').
+  * 'database' nennt eine andere Datenbank -> nur dort. Zum Finden wird das
+    Label normalisiert verglichen ('ecoinvent 3.12' ~ 'ecoinvent-3.12-cutoff'),
+    gemeldet wird ein nicht exakter Name trotzdem (siehe unten).
   * 'database' leer -> technosphere: erst alle Dateien, dann die
     Verknuepfungs-Datenbanken (ResolveConfig.link_databases, sonst alle
     Datenbanken des Projekts). biosphere: die biosphere-Datenbanken.
 
 Eindeutigkeit (technosphere):
   * Treffer ueber 'reference product' (und 'name', falls beide angegeben),
-    sonst ueber 'name' als Produkt bzw. Aktivitaetsname.
-  * 'location' angegeben -> muss exakt passen.
-  * Ohne 'location' und mehrere Standorte -> Rangfolge
-    ResolveConfig.location_priority (Standard GLO, RER, RoW). Greift keine,
-    ist der Fluss mehrdeutig - es wird NICHT alphabetisch geraten.
+    sonst ueber 'name' als Produkt bzw. Aktivitaetsname. Sind beide
+    angegeben, muss 'name' zu einem Datensatz des Produkts passen; sonst
+    'name_abweichend' (nicht still ignorieren).
+  * 'location' angegeben -> muss exakt passen. Ohne 'location' und mehrere
+    Standorte -> 'standort_fehlt' mit den vorhandenen Standorten als
+    Kandidaten (ResolveConfig.location_priority bestimmt nur die
+    Reihenfolge, es wird nie ein Standort geraten).
   * Treffer in mehreren Datenbanken sind immer mehrdeutig.
   * Bleiben mehrere Datensaetze am selben Standort, wird ein eindeutiger
     Markt ('market for ...') genommen, sonst mehrdeutig.
   * Die Einheit muss nach Normalisierung passen.
+
+Exaktheit: Ist der Datensatz gefunden, muss die Zeile ihn auch exakt
+beschreiben - database, name, reference product, location (technosphere),
+categories (biosphere) und unit, Zeichen fuer Zeichen. Fehlt etwas oder ist
+es anders geschrieben ('kg' statt 'kilogram', 'Market for ...'), ist das ein
+FEHLER mit dem gefundenen Datensatz als Vorschlag; 'Uebernehmen' traegt die
+exakten Werte ein (siehe _defects).
 """
+
+import math
 
 from dataclasses import dataclass, field
 from typing import Optional
@@ -42,15 +54,41 @@ STATUS_OK = "ok"
 STATUS_LABELS = {
     "nicht_gefunden": "nicht gefunden",
     "mehrdeutig": "mehrdeutig",
+    "name_abweichend": "Name passt nicht zum Produkt",
     "standort_nicht_gefunden": "Standort nicht gefunden",
     "kategorie_nicht_gefunden": "Kategorie nicht gefunden",
     "einheit_abweichend": "Einheit passt nicht",
     "datenbank_unbekannt": "Datenbank unbekannt",
     "kein_projekt": "kein Projekt gewaehlt",
+    # Format-Test
+    "metadaten_fehlt": "Feld leer",
+    "loc_abweichend": "loc passt nicht zu amount",
+    "amount_ausserhalb": "amount ausserhalb minimum/maximum",
+    "produktion_als_technosphere": "Referenzfluss mit falschem type",
+    # Datensatz gefunden, Zeile beschreibt ihn aber nicht exakt (_defects)
+    "datenbank_fehlt": "Datenbank fehlt",
+    "datenbank_ungenau": "Datenbankname nicht exakt",
+    "standort_fehlt": "Standort fehlt",
+    "produkt_fehlt": "reference product fehlt",
+    "kategorie_fehlt": "Kategorie fehlt",
+    "einheit_fehlt": "Einheit fehlt",
+    "name_fehlt": "Name fehlt",
+    "schreibweise_abweichend": "Schreibweise nicht exakt",
     # Fassungen derselben Datei (versions.py)
     "andere_version": "andere Version",
     "variante_ohne_version": "Variante ohne Versionsnummer",
     "version_unklar": "Fassung unklar",
+}
+
+
+# Spalte, deren Zelle bei einem Status markiert wird (ohne Eintrag: name; fehlt die
+# name-Spalte, nimmt resolution_issue 'reference product')
+STATUS_FIELDS = {
+    "standort_nicht_gefunden": ("location",),
+    "standort_fehlt": ("location",),
+    "kategorie_nicht_gefunden": ("categories",),
+    "einheit_abweichend": ("unit",),
+    "datenbank_unbekannt": ("database",),
 }
 
 
@@ -69,6 +107,8 @@ class Resolution:
     record: Optional[Record] = None
     candidates: list = field(default_factory=list)
     message: str = ""
+    defects: tuple = ()  # alle Maengel-Arten aus _defects (status ist der erste)
+    fields: tuple = ()  # betroffene Spalten (werden im Datenblatt markiert); leer = 'name'
 
     @property
     def ok(self) -> bool:
@@ -100,6 +140,55 @@ def _split_biosphere_name(name):
         if base.strip() and suffix.strip() and "(" not in suffix:
             return base.strip(), suffix.strip().lower()
     return text, None
+
+
+LOCATION_CANDIDATE_LIMIT = 40  # so viele Standorte zeigt die Auswahlliste hoechstens
+
+
+def _location_list(pool, limit=12):
+    locations = []
+    for record in pool:
+        if (record.location or "-") not in locations:
+            locations.append(record.location or "-")
+    more = f" ... ({len(locations)} insgesamt)" if len(locations) > limit else ""
+    return ", ".join(locations[:limit]) + more
+
+
+def _defects(exchange, record) -> list:
+    """
+    Was an einer aufgeloesten Zeile nicht exakt zum Datensatz passt: Liste von
+    (art, text, spalte). Brightway verknuepft ueber die exakten Werte; ex2bw
+    schreibt zwar ueber den gefundenen Schluessel, die Datei soll aber auch
+    ohne ex2bw stimmen.
+    """
+    result = []
+
+    def check(field_name, given, exact, missing_kind):
+        if exact in (None, ""):
+            return
+        if given in (None, ""):
+            result.append((missing_kind, f"'{field_name}' ist leer (exakt: '{exact}')", field_name))
+        elif str(given) != str(exact):
+            result.append(("schreibweise_abweichend", f"{field_name} '{given}' statt exakt '{exact}'", field_name))
+
+    label = exchange.get("database")
+    if label and str(label) != record.database:
+        result.append(("datenbank_ungenau", f"database '{label}' heisst exakt '{record.database}'", "database"))
+    else:
+        check("database", label, record.database, "datenbank_fehlt")
+    check("name", exchange.get("name"), record.name, "name_fehlt")
+    if exchange.type == "biosphere":
+        given = split_categories(exchange.values.get("categories"))
+        if record.categories and given != tuple(record.categories):
+            check("categories", "::".join(given) or None, "::".join(record.categories), "kategorie_fehlt")
+    else:
+        product = record.product or record.name
+        if exchange.get("reference product") or product != record.name:
+            # Produkt = Name (eigene Aktivitaet ohne 'reference product'): leer lassen ist exakt
+            check("reference product", exchange.get("reference product"), product, "produkt_fehlt")
+        check("location", exchange.get("location"), record.location, "standort_fehlt")
+    check("unit", exchange.get("unit"), record.unit, "einheit_fehlt")
+    return result
 
 
 def file_records(models) -> dict:
@@ -220,14 +309,37 @@ class Resolver:
             result.extend(getattr(self._index(database), attribute).get(key, []))
         return result
 
+    def _per_location(self, candidates):
+        """
+        Ein Vorschlag je Standort (der eindeutige Markt, sonst alle Datensaetze
+        dort), Standorte aus location_priority zuerst, dann alphabetisch.
+        """
+        by_location = {}
+        for record in candidates:
+            by_location.setdefault(record.location or "", []).append(record)
+        priority = list(self.config.location_priority)
+        result = []
+        for location in sorted(by_location, key=lambda l: (priority.index(l) if l in priority else len(priority), l)):
+            records = by_location[location]
+            markets = [r for r in records if normalize(r.name).startswith(MARKET_PREFIXES)]
+            result.extend(markets if len(markets) == 1 else records)
+        return result
+
     def _exact_technosphere(self, databases, product, name, location, unit):
         candidates = []
         if product:
-            candidates = self._collect(databases, "by_product", normalize(product))
-            if candidates and name:
+            candidates = [c for c in self._collect(databases, "by_product", normalize(product))
+                          if c.kind == "technosphere"]
+            if candidates and name and normalize(name) != normalize(product):
                 narrowed = [c for c in candidates if normalize(c.name) == normalize(name)]
-                if narrowed:
-                    candidates = narrowed
+                if not narrowed:
+                    # Frueher wurde 'name' dann still ignoriert und irgendein Datensatz des
+                    # Produkts genommen ('market for water' -> 'market for tap water').
+                    if location:
+                        here = [c for c in candidates if (c.location or "").lower() == str(location).lower()]
+                        candidates = here or candidates
+                    return "name_abweichend", None, candidates
+                candidates = narrowed
         if not candidates and name:
             candidates = self._collect(databases, "by_product", normalize(name))
             if not candidates:
@@ -239,16 +351,11 @@ class Resolver:
         if location:
             same = [c for c in candidates if (c.location or "").lower() == str(location).lower()]
             if not same:
-                return "standort_nicht_gefunden", None, candidates
+                return "standort_nicht_gefunden", None, self._per_location(candidates)
             candidates = same
         elif len({c.location for c in candidates}) > 1:
-            for preferred in self.config.location_priority:
-                picked = [c for c in candidates if c.location == preferred]
-                if picked:
-                    candidates = picked
-                    break
-            else:
-                return "mehrdeutig", None, candidates
+            # Kein Standort raten (frueher: Rangfolge GLO/RER/RoW) - die vorhandenen vorschlagen.
+            return "standort_fehlt", None, self._per_location(candidates)
 
         if len({c.database for c in candidates}) > 1:
             # derselbe Fluss in mehreren Datenbanken: nie still eine waehlen
@@ -302,7 +409,7 @@ class Resolver:
         return "ok", record, []
 
     # ------------------------------------------------------------- Kandidaten
-    def candidates_for(self, exchange, databases, pool=(), search_text=None):
+    def candidates_for(self, exchange, databases, pool=(), search_text=None, limit=None):
         kind = exchange.type
         product = exchange.get("reference product")
         name = exchange.get("name")
@@ -312,7 +419,7 @@ class Resolver:
         query = search_text or product or name
         if kind == "biosphere" and not search_text:
             query = _split_biosphere_name(name or "")[0]
-        limit = self.config.candidate_limit
+        limit = limit or self.config.candidate_limit
         query_tokens = tokens(query)
 
         lists = []
@@ -380,7 +487,19 @@ class Resolver:
                 break
 
         if status == STATUS_OK and not search_text:
-            return Resolution(exchange, STATUS_OK, record=record)
+            defects = _defects(exchange, record)
+            if not defects:
+                return Resolution(exchange, STATUS_OK, record=record)
+            kinds = tuple(dict.fromkeys(k for k, _, _ in defects))  # erste Art = Status
+            return Resolution(
+                exchange, kinds[0], record=record,
+                candidates=[Candidate(record=record, score=1.0, reason="exakter Datensatz")],
+                message="Datensatz gefunden, aber die Zeile beschreibt ihn nicht exakt: "
+                        + "; ".join(text for _, text, _ in defects)
+                        + ". Vorschlag 1 uebernehmen traegt die exakten Werte ein.",
+                defects=kinds,
+                fields=tuple(dict.fromkeys(f for _, _, f in defects)),
+            )
 
         if status == "nicht_gefunden" and self.backend is None and not label:
             return Resolution(
@@ -395,24 +514,42 @@ class Resolver:
             status = "mehrdeutig"
             pool = [record]
 
-        candidates = self.candidates_for(exchange, all_targets, pool=pool, search_text=search_text)
-        return Resolution(
-            exchange, status, record=record, candidates=candidates,
-            message=self._message(status, flow, exchange, record, pool, all_targets),
-        )
+        limit, search_in = None, all_targets
+        if status in ("standort_fehlt", "standort_nicht_gefunden"):
+            # Produkt ist exakt gefunden: nur dessen Standorte anbieten, keine fremden Suchtreffer
+            limit = max(self.config.candidate_limit, min(len(pool), LOCATION_CANDIDATE_LIMIT))
+            if not search_text:
+                search_in = []
+        candidates = self.candidates_for(exchange, search_in, pool=pool, search_text=search_text, limit=limit)
+        message = self._message(status, flow, exchange, record, pool, all_targets)
+        fields = STATUS_FIELDS.get(status, ("name",))
+        if label and label not in self.all_databases and len(all_targets) == 1:
+            message += f" Ausserdem heisst die Datenbank exakt '{all_targets[0]}', nicht '{label}'."
+            fields += ("database",)
+        return Resolution(exchange, status, record=record, candidates=candidates, message=message, fields=fields)
 
     def _message(self, status, flow, exchange, record, pool, databases):
         where = ", ".join(databases) if databases else "keiner Datenbank"
         location = exchange.get("location")
         if status == "nicht_gefunden":
             return f"'{flow}' wurde in {where} nicht gefunden."
+        if status == "name_abweichend":
+            names = sorted({c.name for c in pool})
+            return (
+                f"Zu reference product '{exchange.get('reference product')}' gibt es keinen Datensatz mit "
+                f"name '{exchange.get('name')}' (vorhanden: {', '.join(names[:6])}{' ...' if len(names) > 6 else ''})."
+            )
         if status == "mehrdeutig":
             locations = sorted({c.location or "-" for c in pool}) if pool else []
             detail = f" (Standorte: {', '.join(locations)})" if locations else ""
             return f"'{flow}' passt auf {len(pool)} Datensaetze{detail}; bitte auswaehlen."
         if status == "standort_nicht_gefunden":
-            locations = sorted({c.location or "-" for c in pool})
-            return f"'{flow}' gibt es nicht fuer location '{location}' (vorhanden: {', '.join(locations)})."
+            return f"'{flow}' gibt es nicht fuer location '{location}' (vorhanden: {_location_list(pool)})."
+        if status == "standort_fehlt":
+            return (
+                f"'location' ist leer, '{flow}' gibt es an mehreren Standorten ({_location_list(pool)}); "
+                f"bitte einen auswaehlen."
+            )
         if status == "kategorie_nicht_gefunden":
             cats = sorted({"::".join(c.categories) for c in pool})
             return (
@@ -428,11 +565,23 @@ class Resolver:
 
 
 def resolution_issue(resolution: Resolution) -> Issue:
-    """Wandelt eine nicht aufgeloeste Resolution in eine Meldung des Fluss-Tests."""
+    """
+    Wandelt eine nicht aufgeloeste Resolution in eine Meldung des Fluss-Tests.
+    Markiert werden die betroffenen Zellen (location, unit, ...); fehlt eine
+    solche Spalte in der Tabelle, die name-Zelle.
+    """
     exchange = resolution.exchange
+    fallback = exchange.columns.get("name") or exchange.columns.get("reference product")
+    columns = []
+    for field_name in resolution.fields:
+        column = exchange.columns.get(field_name) or fallback
+        if column is not None and column not in columns:
+            columns.append(column)
+    if not columns:
+        columns = [fallback]
     return Issue(
         test=TEST_FLUSS, severity=FEHLER, kind=resolution.status, message=resolution.message,
         file=exchange.file, sheet=exchange.sheet, row=exchange.row,
-        column=exchange.columns.get("name") or exchange.columns.get("reference product"),
+        column=columns[0], extra_columns=tuple(columns[1:]),
         exchange=exchange, candidates=list(resolution.candidates),
     )

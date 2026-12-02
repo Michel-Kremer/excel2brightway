@@ -1,13 +1,12 @@
 """Tests: beim Einlesen eines Ordners nur LCI-Dateien ('cutoff' in A1 eines Blatts)."""
 
-from conftest import EI, activity_rows, make_backend, write_workbook
+from conftest import activity_rows, elec_de, make_backend, write_workbook
 from excel2brightway.core.checks import expand_selection, run_checks
 from excel2brightway.core.workbook import is_lci_file
 
 
 def _lci(folder, name="lci.xlsx"):
-    rows = activity_rows("act a", "a", [["electricity, medium voltage", 1, "kWh", EI, "DE", "technosphere"]],
-                         unit="kWh", database_row="DB")
+    rows = activity_rows("act a", "a", [elec_de()], unit="kWh", database_row="DB")
     return write_workbook(folder / name, {"Data": rows}, cutoff=True)
 
 

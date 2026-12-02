@@ -2,7 +2,7 @@
 
 import pytest
 
-from conftest import EI, activity_rows, make_backend, write_workbook
+from conftest import activity_rows, elec_de, make_backend, write_workbook
 from excel2brightway.core.checks import run_checks
 from excel2brightway.core.versions import split_version
 from excel2brightway.core.write import plan_write
@@ -22,8 +22,7 @@ def test_split_version(stem, expected):
 
 
 def _file(folder, name, code, database="DB"):
-    rows = activity_rows(f"act {code}", code, [["electricity, medium voltage", 1, "kWh", EI, "DE", "technosphere"]],
-                         unit="kWh", database_row=database)
+    rows = activity_rows(f"act {code}", code, [elec_de()], unit="kWh", database_row=database)
     return write_workbook(folder / name, {"Data": rows}, cutoff=True)
 
 

@@ -143,6 +143,7 @@ class Issue:
     activity: Optional[str] = None
     exchange: Optional[ExchangeRow] = None
     candidates: list = field(default_factory=list)  # Liste von Candidate
+    extra_columns: tuple = ()  # weitere betroffene Zellen derselben Zeile (werden mitmarkiert)
 
     @property
     def blocking(self) -> bool:

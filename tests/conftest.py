@@ -58,8 +58,12 @@ def activity_rows(name, code, exchanges, unit="kg", location="DE", header=None, 
     rows += [
         ["Activity", name],
         ["code", code],
+        ["reference product", name],
+        ["production amount", 1],
         ["unit", unit],
         ["location", location],
+        ["type", "process"],
+        ["comment", "Testaktivitaet."],
         ["Exchanges"],
         header,
         [name, 1, unit, database_row or None, location, "production"],
@@ -67,6 +71,12 @@ def activity_rows(name, code, exchanges, unit="kg", location="DE", header=None, 
     rows += exchanges
     rows.append(BLANK)
     return rows
+
+
+def elec_de(amount=1):
+    """exchange-Zeile, die 'e-de-market' exakt beschreibt (Spalten wie activity_rows)."""
+    return ["market for electricity, medium voltage", amount, "kilowatt hour", EI, "DE", "technosphere",
+            "electricity, medium voltage"]
 
 
 def ei(code, name, product, location, unit="kilogram"):
@@ -112,6 +122,6 @@ def make_backend(extra=None, references=None, project="proj"):
 
 
 __all__ = [
-    "BLANK", "EI", "BIO", "ECOINVENT", "BIOSPHERE", "activity_rows", "write_workbook", "make_backend",
+    "BLANK", "EI", "BIO", "ECOINVENT", "BIOSPHERE", "activity_rows", "write_workbook", "make_backend", "elec_de",
     "InboundReference", "Record",
 ]

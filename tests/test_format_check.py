@@ -1,4 +1,8 @@
-"""Tests fuer den Format-Test (core/format_check.py) und seine Ueberbrueckung."""
+﻿"""Tests fuer den Format-Test (core/format_check.py) und seine Ueberbrueckung."""
+
+import math
+
+import pytest
 
 from conftest import BLANK, write_workbook
 from excel2brightway.core.checks import CheckOptions, run_checks
@@ -106,3 +110,53 @@ def test_structural_errors_block_even_when_bypassed(tmp_path):
     report = run_checks([path], options=CheckOptions(tests=("format",), bypass_format=True, write_review=False))
     assert not report.ok
     assert [i.kind for i in report.blocking_issues()] == ["pflichtfeld_fehlt"]
+
+
+def test_reference_flow_typed_as_technosphere_is_an_error(tmp_path):
+    # Referenzfluss der Aktivitaet mit type 'technosphere' statt 'production': frueher nur HINWEIS
+    # 'produktion_fehlt', die Aktivitaet haette ihr eigenes Produkt verbraucht.
+    issues = _kinds(tmp_path, _rows(["Act A", 1, "kg", "DB1", "GLO", "technosphere"], production=False))
+    issue = issues["produktion_als_technosphere"]
+    assert issue.severity == FEHLER and issue.row == 9 and issue.column == 6
+    assert "produktion_fehlt" not in issues
+
+
+def test_input_from_other_activity_is_no_self_reference(tmp_path):
+    issues = _kinds(tmp_path, _rows(["Act A", 1, "kg", "DB2", "GLO", "technosphere"], production=False))
+    assert "produktion_als_technosphere" not in issues and "produktion_fehlt" in issues
+
+
+def test_empty_activity_fields_are_hints(tmp_path):
+    # Vorlage: Activity, code, reference product, production amount, unit, location, type, comment
+    issues = check_format([read_workbook(write_workbook(tmp_path / "a.xlsx", {"Data": _rows()}))])
+    hints = {i.message.split("'")[3] for i in issues if i.kind == "metadaten_fehlt"}
+    assert hints == {"reference product", "production amount", "type", "comment"}  # code/location stehen in _rows
+    assert all(i.severity == HINWEIS for i in issues if i.kind == "metadaten_fehlt")
+
+
+def test_empty_activity_field_row_is_marked_in_value_column(tmp_path):
+    rows = _rows()
+    rows.insert(5, ["comment", None])
+    issue = next(i for i in check_format([read_workbook(write_workbook(tmp_path / "a.xlsx", {"Data": rows}))])
+                 if i.kind == "metadaten_fehlt" and "'comment'" in i.message)
+    assert issue.row == 6 and issue.column == 2
+
+
+UNC = ["name", "amount", "unit", "database", "location", "type", "uncertainty type", "loc", "scale", "minimum", "maximum"]
+
+
+@pytest.mark.parametrize("row, expected", [
+    (["Flow", 2, "kg", "DB1", "GLO", "technosphere", 0, 2, None], None),
+    (["Flow", 2, "kg", "DB1", "GLO", "technosphere", 0, 3, None], "loc_abweichend"),
+    (["Flow", 2, "kg", "DB1", "GLO", "technosphere", None, 46.04, None], "loc_abweichend"),
+    (["Flow", -0.5, "kg", "DB1", "GLO", "technosphere", 1, -0.5, None], None),
+    (["Flow", 2, "kg", "DB1", "GLO", "technosphere", 2, math.log(2), 0.1], None),
+    (["Flow", 2, "kg", "DB1", "GLO", "technosphere", 2, 2, 0.1], "loc_abweichend"),
+    (["Flow", 2, "kg", "DB1", "GLO", "technosphere", 4, None, None, 1, 3], None),
+    (["Flow", 5, "kg", "DB1", "GLO", "technosphere", 4, None, None, 1, 3], "amount_ausserhalb"),
+])
+def test_loc_must_match_amount(tmp_path, row, expected):
+    rows = _rows(header=UNC)
+    rows.append(row)
+    kinds = {k for k in _kinds(tmp_path, rows) if k in ("loc_abweichend", "amount_ausserhalb")}
+    assert kinds == ({expected} if expected else set())

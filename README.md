@@ -67,8 +67,8 @@ auf den Desktop legen laesst.
 
 | Test | prueft | Schweregrade |
 |---|---|---|
-| **Format** | Brightway-Excel-Format: Pflichtfelder und -spalten, gueltige `type`/`amount`, doppelte `code`s, eine production-Zeile, cutoff verdeckt Spalten | ueberbrueckbar: Fehler auf Zeilenebene blockieren dann nicht, solche Zeilen werden beim Schreiben ausgelassen und gemeldet. Strukturfehler (Datei unlesbar, keine/zwei `Database`-Zeilen, Aktivitaet ohne Name oder `unit`, doppelte `code`s, mehrere production-Zeilen) blockieren immer |
-| **Fluss** | jede technosphere-/biosphere-Zeile laesst sich genau einem Datensatz zuordnen | nicht ueberbrueckbar |
+| **Format** | Brightway-Excel-Format: Pflichtfelder und -spalten, gueltige `type`/`amount`, `loc` passend zu `amount` (je `uncertainty type`), doppelte `code`s, eine production-Zeile (auch: Referenzfluss mit `type` technosphere), cutoff verdeckt Spalten; HINWEIS bei leeren Aktivitaets-Feldern (`code`, `reference product`, `production amount`, `location`, `type`, `comment`) | ueberbrueckbar: Fehler auf Zeilenebene blockieren dann nicht, solche Zeilen werden beim Schreiben ausgelassen und gemeldet. Strukturfehler (Datei unlesbar, keine/zwei `Database`-Zeilen, Aktivitaet ohne Name oder `unit`, doppelte `code`s, mehrere production-Zeilen) blockieren immer |
+| **Fluss** | jede technosphere-/biosphere-Zeile laesst sich genau einem Datensatz zuordnen und beschreibt ihn exakt | nicht ueberbrueckbar |
 | **Verweis** | was das Schreiben in Brightway loeschen wuerde und ob andere Datenbanken darauf zeigen | Loeschen und gebrochene Verweise nur nach ausdruecklicher Bestaetigung |
 
 Was Pflicht und was optional ist, steht in `core/format_check.py`
@@ -83,23 +83,37 @@ Die Spalte `database` der exchange-Zeile hat Vorrang:
   Schreiben ersetzt; was nur noch dort steht, wird geloescht und ist kein
   Treffer (auch nicht, wenn sich der `code` einer Aktivitaet geaendert hat);
 * nennt sie eine andere Datenbank (z. B. `SOEC_Process` oder `ecoinvent 3.10`,
-  normalisiert verglichen) -> nur dort;
+  zum Finden normalisiert verglichen, ein nicht exakter Name wird trotzdem
+  gemeldet) -> nur dort;
 * ist sie leer -> erst alle Dateien des Ordners, dann die
   Verknuepfungs-Datenbanken; biosphere: die biosphere-Datenbank(en).
 
 ### Wann ein Treffer eindeutig ist
 
 * Abgleich ueber `reference product` (und `name`, falls beide angegeben),
-  sonst ueber `name`.
-* Ist `location` angegeben, muss sie passen. Ohne `location` gilt die
-  Standort-Rangfolge (Standard GLO, RER, RoW); greift sie nicht, ist der Fluss
-  **mehrdeutig** - es wird nicht geraten.
+  sonst ueber `name`. Passt `name` zu keinem Datensatz des Produkts, ist das
+  ein Fehler (`name_abweichend`), es wird nicht still ein anderer genommen.
+* Ist `location` angegeben, muss sie passen. Ohne `location` wird kein
+  Standort geraten: Fehler `standort_fehlt`, die vorhandenen Standorte stehen
+  zur Auswahl (die Standort-Rangfolge, Standard GLO, RER, RoW, bestimmt nur
+  die Reihenfolge).
 * Treffer in mehreren Datenbanken sind immer mehrdeutig.
 * Mehrere Datensaetze am selben Standort: ein eindeutiger Markt
   (`market for ...`) wird genommen, sonst mehrdeutig.
 * biosphere: `categories` (z. B. `air::urban air close to ground`) bzw. ein
   Suffix wie `(air)`; ohne Unterkategorie die unspezifische Kategorie.
 * Die Einheit muss passen (`kg` = `kilogram` usw.).
+
+### Exakt eingetragen
+
+Ist der Datensatz gefunden, muss die Zeile ihn auch Zeichen fuer Zeichen
+beschreiben: `database`, `name`, `reference product`, `location`
+(technosphere), `categories` (biosphere) und `unit`. Fehlt etwas oder ist es
+anders geschrieben (`kg` statt `kilogram`, `ecoinvent 3.11` statt
+`ecoinvent-3.11-cutoff`), ist das ein Fehler mit dem gefundenen Datensatz als
+Vorschlag; Uebernehmen traegt die exakten Werte ein. Ausnahme: Verweist eine
+Zeile auf eine eigene Aktivitaet ohne eigenes `reference product`, darf
+`reference product` leer bleiben (der Name ist das Produkt).
 
 Fuer alles, was nicht eindeutig ist, werden bis zu 5 Kandidaten
 vorgeschlagen: Wortaehnlichkeit gegen `reference product` und `name`
@@ -121,8 +135,9 @@ verschwinden beim naechsten Pruefen bzw. Uebernehmen.
 
 Beim Uebernehmen gilt:
 
-* Die Einheit wird nie geaendert. Passt sie nicht zum Kandidaten, wird die
-  Zeile nicht uebernommen (Menge bitte von Hand umrechnen).
+* Die Einheit wird nie umgerechnet, nur ergaenzt (leer) oder in die exakte
+  Schreibweise gebracht (`kg` -> `kilogram`). Passt sie nicht zum Kandidaten,
+  wird die Zeile nicht uebernommen (Menge bitte von Hand umrechnen).
 * Fehlende Spalten (`database`, `location`, `reference product`, `comment`)
   werden hinten an die Exchanges-Tabelle angefuegt.
 * Haben sich die Daten seit dem Pruefen geaendert, wird abgebrochen.
